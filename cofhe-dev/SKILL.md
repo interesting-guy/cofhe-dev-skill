@@ -13,7 +13,8 @@ CoFHE is Fhenix's FHE coprocessor: contracts stay on Ethereum/Arbitrum/Base, hea
 2. **Everything is asynchronous.** FHE operations are queued and computed off-chain. Results are not available in the same transaction. Design two-phase flows: submit → settle.
 3. **Access control is per-handle.** Every handle has an ACL. A handle created in a transaction is accessible to the creating contract *only for that transaction*. Persisting access requires explicit `FHE.allow*` calls. Forgetting `FHE.allowThis()` after writing an encrypted value to storage is the #1 bug in CoFHE development.
 4. **You cannot branch on encrypted data.** No `if (encrypted)`, no `require(encrypted)`. Use `FHE.select(cond, a, b)` — constant-time, both branches always evaluated.
-5. **Decryption is a three-step dance** (new flow — `FHE.decrypt()` is deprecated):
+5. **Ciphertexts don't hide metadata.** FHE protects *values*, not *behavior*. msg.value, deposit sizes, calldata shape, which function was called, when, and by whom are all public — and any of them correlated with a secret leaks it (e.g., a deposit proportional to a sealed bid reveals the bid). Design rule: every public-facing quantity must be fixed or uniform across users (exact-amount deposits, fixed-size inputs, constant call patterns). When reviewing, ask: "what does a block explorer observer learn from this transaction, ignoring the ciphertexts entirely?"
+6. **Decryption is a three-step dance** (new flow — `FHE.decrypt()` is deprecated):
    - Contract grants permission: `FHE.allowPublic(ct)` / `FHE.allow(ct, addr)` / `FHE.allowSender(ct)`
    - Client decrypts off-chain: `decryptForTx(ctHash)` → returns `{ ctHash, decryptedValue, signature }` (signature from the Threshold Network)
    - Anyone submits on-chain: `FHE.publishDecryptResult(ctHash, plaintext, signature)` (stores publicly) or `FHE.verifyDecryptResult(...)` (verifies only)
@@ -34,6 +35,9 @@ CoFHE is Fhenix's FHE coprocessor: contracts stay on Ethereum/Arbitrum/Base, hea
 - **Use the smallest sufficient bit width** (euint32 over euint64 when possible) — FHE ops are expensive and cost scales with width.
 - **Reuse encrypted constants.** Encrypt `0`/`1`/common thresholds once at init, `FHE.allowThis()` them, reuse.
 - **Trivially encrypted values (`FHE.asEuint32(5)` from a plaintext literal) are NOT secret** — the plaintext was visible on-chain. Real secrets must come in as `InEuintXX` input structs encrypted client-side with ZK proofs.
+- **Do FHE work incrementally per-action, never in settlement loops.** Maintain running aggregates (max, sum, winner index) with one `gt`+`select` per user action; a settlement function that iterates participants doing FHE comparisons is unbounded gas, a fat async batch, and a griefing vector. Settlement should only flip permissions (`allowPublic`) and emit.
+- **Verify the bit width fits the value RANGE, not just the type.** Arithmetic is unchecked: euint64 holding wei caps at ~18.4 ETH, and a larger value silently wraps to a tiny one — no revert, no warning. Re-denominate (e.g., gwei instead of wei) or widen the type.
+- **`euintXX.unwrap()` returns `bytes32`** in cofhe-contracts 0.1.x, not uint256 — type events/params accordingly.
 - **Uninitialized encrypted storage is a landmine.** A never-written `mapping(address => euint64)` entry is handle `0` — any FHE op on it reverts. Initialize encrypted state in the constructor, or guard reads with a fallback: `euint64.unwrap(bal) == 0 ? ZERO : bal` (where ZERO is a pre-allowed encrypted constant).
 - **Cross-contract calls need `FHE.allowTransient(ct, otherContract)`** before passing handles to another contract within a transaction.
 - **Permits are scoped to chainId + account.** Wrong-chain or wrong-account is the usual cause of mysterious ACL/permit errors client-side.

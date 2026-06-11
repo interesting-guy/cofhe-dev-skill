@@ -93,6 +93,8 @@ function placeBid(InEuint64 memory encryptedBid) external {
 }
 ```
 
+This is the **running-aggregate pattern** and it's a principle, not a style choice: do FHE work incrementally per-action (O(1) select/gt per bid), never loop over participants at settlement time. To track *who* leads, keep a parallel encrypted index updated in the same select: `winnerIdx = FHE.select(isHigher, FHE.asEuint32(idx), winnerIdx)` (+ allowThis). Settlement then only flips `allowPublic` and emits.
+
 ### Confidential balance update (FHERC20-style transfer)
 
 ```solidity
@@ -227,5 +229,7 @@ Use `@fhenixprotocol/fhenix-confidential-contracts` instead of hand-rolling:
 6. Cross-contract handle passing uses `allowTransient`?
 7. Reveal flows: who calls `allowPublic`, who publishes, is the publish function access-controlled appropriately (signature makes data trustless, but business logic might still need gating)?
    - **Handle-binding check:** if the publish function takes a ctHash parameter, `require` it matches the contract's stored handle (`euintXX.unwrap(param) == euintXX.unwrap(stored)`). Otherwise a caller can submit a valid signature for a *different* publicly-decryptable handle and swap results.
-8. Bit widths minimal? Constants reused?
+8. Bit widths minimal? Constants reused? **Width fits the value range** (unchecked arithmetic wraps silently — e.g., euint64 in wei caps at 18.4 ETH; re-denominate or widen)?
 9. Every read from an encrypted mapping guarded against uninitialized (handle 0) entries?
+10. **Metadata audit:** ignoring ciphertexts, what does an observer learn from msg.value, deposit sizes, calldata, and call patterns? Any public quantity correlated with a secret (variable deposits, value-dependent paths) is a side channel — make it fixed/uniform.
+11. FHE work done incrementally per-action (running aggregates), with no settlement-time loops over participants?
